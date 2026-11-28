@@ -1,0 +1,6 @@
+{
+  "name": "SCD Rig 20 HazObs Analytics",
+  "description": "Hazard Observation Card recap, Microsoft Outlook drag-and-drop email importer, comprehensive HSE analytics dashboard, AI Best HazOb selection, bilingual translation, and Excel/PDF export for Silver City Drilling Rig 20.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
