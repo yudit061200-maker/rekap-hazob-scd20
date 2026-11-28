@@ -85,10 +85,30 @@ export interface BestHazobWinner {
 export interface BestHazobEvaluation {
   evaluatedAt: string;
   totalEvaluated: number;
+  weekKey?: string;
+  weekLabelId?: string;
+  weekLabelEn?: string;
   executiveSummaryId: string;
   executiveSummaryEn: string;
   winners: BestHazobWinner[];
 }
+
+export type WeeklyBestEvaluations = Record<string, BestHazobEvaluation>;
+/** Daily HazOb target per company (cards per day). Weekly accumulation = daily * 7. */
+export type CompanyTargets = Record<string, number>;
+
+export const DEFAULT_COMPANY_TARGETS: CompanyTargets = {
+  'Silver City Drilling': 24,
+  'Balam Energy': 4,
+  'NOV Oil Field Services': 3,
+  'Baker Cementing': 3,
+  'Duta Wakate': 2,
+  'GEOLOG Indonesia': 2,
+  'HRP Citic': 2,
+  'Baker Hughes DD': 2,
+  'Medika Plaza': 1,
+  'Gada Nusantara Security': 2,
+};
 
 export interface ImportQueueItem {
   id: string;

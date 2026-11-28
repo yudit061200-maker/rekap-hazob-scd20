@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -13,13 +13,15 @@ import {
   Table2,
   X,
 } from 'lucide-react';
-import type {
-  BestHazobEvaluation,
-  ContentLanguage,
-  FindingStatus,
-  HazobRecord,
-  ImportQueueItem,
-  UiLanguage,
+import {
+  DEFAULT_COMPANY_TARGETS,
+  type CompanyTargets,
+  type ContentLanguage,
+  type FindingStatus,
+  type HazobRecord,
+  type ImportQueueItem,
+  type UiLanguage,
+  type WeeklyBestEvaluations,
 } from './types/hazob';
 import { SAMPLE_RIG20_RECORDS } from './data/sampleHazobData';
 import { t } from './utils/i18n';
@@ -33,7 +35,13 @@ import {
   tryDeterministicHazobParse,
   type ParsedRawEmail,
 } from './utils/outlookParser';
-import { exportHazobToExcel, exportHazobToPdf } from './utils/exportReports';
+import {
+  filterRecordsByDateRange,
+  groupRecordsByWeek,
+  resolveDateBounds,
+  type DateRangeFilter,
+} from './utils/dateUtils';
+import { exportDashboardToExcel, exportHazobToPdf } from './utils/exportReports';
 import { AnalyticsDashboard } from './components/AnalyticsDashboard';
 import { OutlookImportView } from './components/OutlookImportView';
 import { HazobRecapTable } from './components/HazobRecapTable';
@@ -42,8 +50,9 @@ import { BestHazobView } from './components/BestHazobView';
 type ActiveTab = 'overview' | 'import' | 'recap' | 'best';
 
 const STORAGE_KEYS = {
-  records: 'scd_rig20_hazob_records_v1',
-  bestEval: 'scd_rig20_hazob_best_eval_v1',
+  records: 'scd_rig20_hazob_records_v2',
+  weeklyBest: 'scd_rig20_hazob_weekly_best_v1',
+  targets: 'scd_rig20_hazob_company_targets_v2',
   uiLang: 'scd_rig20_hazob_ui_lang_v1',
 };
 
@@ -60,14 +69,30 @@ function loadSavedRecords(): HazobRecord[] {
   return SAMPLE_RIG20_RECORDS;
 }
 
-function loadSavedBestEval(): BestHazobEvaluation | null {
+function loadSavedWeeklyBest(): WeeklyBestEvaluations {
   try {
-    const raw = localStorage.getItem(STORAGE_KEYS.bestEval);
-    if (raw) return JSON.parse(raw);
+    const raw = localStorage.getItem(STORAGE_KEYS.weeklyBest);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
   } catch {
     // ignore
   }
-  return null;
+  return {};
+}
+
+function loadSavedTargets(): CompanyTargets {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEYS.targets);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return { ...DEFAULT_COMPANY_TARGETS };
 }
 
 export default function App() {
@@ -83,7 +108,14 @@ export default function App() {
   });
   const [contentLang, setContentLang] = useState<ContentLanguage>('original');
   const [records, setRecords] = useState<HazobRecord[]>(loadSavedRecords);
-  const [bestEval, setBestEval] = useState<BestHazobEvaluation | null>(loadSavedBestEval);
+  const [weeklyBestEvals, setWeeklyBestEvals] =
+    useState<WeeklyBestEvaluations>(loadSavedWeeklyBest);
+  const [companyTargets, setCompanyTargets] = useState<CompanyTargets>(loadSavedTargets);
+  const [dateFilter, setDateFilter] = useState<DateRangeFilter>({
+    preset: 'all',
+    startDate: '',
+    endDate: '',
+  });
   const [selectedRecordId, setSelectedRecordId] = useState<string | null>(null);
 
   const [useAiExtraction, setUseAiExtraction] = useState<boolean>(true);
@@ -91,6 +123,7 @@ export default function App() {
   const [isImporting, setIsImporting] = useState(false);
   const [isTranslating, setIsTranslating] = useState(false);
   const [isEvaluatingBest, setIsEvaluatingBest] = useState(false);
+  const [isExportingExcel, setIsExportingExcel] = useState(false);
 
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [globalDragActive, setGlobalDragActive] = useState(false);
@@ -100,7 +133,51 @@ export default function App() {
 
   const copy = t(uiLang);
 
-  // Persist records and preferences
+  // Derived weekly buckets & time-range filtered dashboard records
+  const weekBuckets = useMemo(() => groupRecordsByWeek(records), [records]);
+  const [selectedEvalWeekKey, setSelectedEvalWeekKey] = useState<string>(
+    () => groupRecordsByWeek(loadSavedRecords())[0]?.weekKey || 'ALL'
+  );
+
+  // Keep selectedEvalWeekKey valid if records change
+  useEffect(() => {
+    if (
+      selectedEvalWeekKey !== 'ALL' &&
+      !weekBuckets.some((b) => b.weekKey === selectedEvalWeekKey)
+    ) {
+      setSelectedEvalWeekKey(weekBuckets[0]?.weekKey || 'ALL');
+    }
+  }, [weekBuckets, selectedEvalWeekKey]);
+
+  const dashboardRecords = useMemo(
+    () => filterRecordsByDateRange(records, dateFilter),
+    [records, dateFilter]
+  );
+
+  const activePeriodInfo = useMemo(
+    () => resolveDateBounds(dateFilter, records),
+    [dateFilter, records]
+  );
+
+  const activePeriodLabel = uiLang === 'id' ? activePeriodInfo.labelId : activePeriodInfo.labelEn;
+
+  // Count companies missing accumulated daily target (dailyTarget * periodDays) for sidebar badge indicator
+  const missedTargetsCount = useMemo(() => {
+    const actualByComp = new Map<string, number>();
+    dashboardRecords.forEach((r) => {
+      actualByComp.set(r.company, (actualByComp.get(r.company) || 0) + 1);
+    });
+    let count = 0;
+    Object.entries(companyTargets).forEach(([comp, dailyTarget]) => {
+      const periodTarget = dailyTarget * activePeriodInfo.periodDays;
+      if (periodTarget > 0 && (actualByComp.get(comp) || 0) < periodTarget) {
+        count += 1;
+      }
+    });
+    return count;
+  }, [dashboardRecords, companyTargets, activePeriodInfo.periodDays]);
+
+  // Persist records, weekly best evaluations, targets, and language
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEYS.records, JSON.stringify(records));
@@ -111,15 +188,19 @@ export default function App() {
 
   useEffect(() => {
     try {
-      if (bestEval) {
-        localStorage.setItem(STORAGE_KEYS.bestEval, JSON.stringify(bestEval));
-      } else {
-        localStorage.removeItem(STORAGE_KEYS.bestEval);
-      }
+      localStorage.setItem(STORAGE_KEYS.weeklyBest, JSON.stringify(weeklyBestEvals));
     } catch {
       // ignore
     }
-  }, [bestEval]);
+  }, [weeklyBestEvals]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEYS.targets, JSON.stringify(companyTargets));
+    } catch {
+      // ignore
+    }
+  }, [companyTargets]);
 
   useEffect(() => {
     try {
@@ -135,7 +216,7 @@ export default function App() {
 
   useEffect(() => {
     if (!banner) return;
-    const timer = setTimeout(() => setBanner(null), 6000);
+    const timer = setTimeout(() => setBanner(null), 6500);
     return () => clearTimeout(timer);
   }, [banner]);
 
@@ -150,7 +231,6 @@ export default function App() {
 
       parsedList.forEach((parsed, idx) => {
         const qId = queueIds[idx];
-        // Direct spreadsheet rows
         if (parsed.directRecords) {
           immediateRecords.push(...parsed.directRecords);
           setImportQueue((prev) =>
@@ -163,7 +243,6 @@ export default function App() {
           return;
         }
 
-        // Fast deterministic parse when AI toggle is OFF
         if (!useAiExtraction) {
           const det = tryDeterministicHazobParse(parsed);
           if (det) {
@@ -175,7 +254,6 @@ export default function App() {
           }
         }
 
-        // Queue for server-side Gemini extraction
         emailsForAi.push({ queueId: qId, email: parsed });
         setImportQueue((prev) =>
           prev.map((q) => (q.id === qId ? { ...q, status: 'ai-extracting' } : q))
@@ -238,7 +316,6 @@ export default function App() {
             aiAddedCount = normalized.length;
           }
 
-          // Count per source filename for queue display
           const countByFile = new Map<string, number>();
           normalized.forEach((rec) => {
             const key = rec.sourceFile || '';
@@ -372,7 +449,6 @@ export default function App() {
     [processParsedEmails]
   );
 
-  // Unified DataTransfer handler (always clears global drag overlay!)
   const handleDropDataTransfer = useCallback(
     async (dataTransfer: DataTransfer | null) => {
       dragCounterRef.current = 0;
@@ -592,35 +668,84 @@ export default function App() {
     [records, showBanner, uiLang]
   );
 
-  // AI Best HazOb Selection handler
-  const handleRunBestEvaluation = useCallback(async () => {
-    if (records.length === 0) return;
-    setIsEvaluatingBest(true);
-    try {
+  // Evaluate AI Best HazOb for a specific ISO week (or 'ALL')
+  const evaluateSingleWeek = useCallback(
+    async (weekKey: string) => {
+      const bucket = weekBuckets.find((b) => b.weekKey === weekKey);
+      const subset = weekKey === 'ALL' ? records : bucket?.records || [];
+      if (subset.length === 0) return null;
+
       const resp = await fetch('/api/hazob/evaluate-best', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ records, uiLanguage: uiLang }),
+        body: JSON.stringify({ records: subset, uiLanguage: uiLang }),
       });
       const data = await resp.json();
       if (!resp.ok) {
         throw new Error(data.error || 'AI Best HazOb evaluation failed.');
       }
-      setBestEval(data);
-      setActiveTab('best');
+
+      const enriched = {
+        ...data,
+        weekKey,
+        weekLabelId: weekKey === 'ALL' ? 'Semua Periode' : bucket?.labelId || weekKey,
+        weekLabelEn: weekKey === 'ALL' ? 'All Periods' : bucket?.labelEn || weekKey,
+      };
+
+      setWeeklyBestEvals((prev) => ({ ...prev, [weekKey]: enriched }));
+      return enriched;
+    },
+    [weekBuckets, records, uiLang]
+  );
+
+  const handleRunBestEvaluation = useCallback(
+    async (weekKey: string) => {
+      setIsEvaluatingBest(true);
+      try {
+        setSelectedEvalWeekKey(weekKey);
+        const result = await evaluateSingleWeek(weekKey);
+        if (result) {
+          setActiveTab('best');
+          showBanner(
+            'success',
+            uiLang === 'id'
+              ? `Evaluasi HazOb Terbaik selesai untuk ${result.weekLabelId}.`
+              : `Best HazOb evaluation complete for ${result.weekLabelEn}.`
+          );
+        }
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : 'Evaluation failed.';
+        showBanner('error', msg);
+      } finally {
+        setIsEvaluatingBest(false);
+      }
+    },
+    [evaluateSingleWeek, showBanner, uiLang]
+  );
+
+  const handleRunAllWeeksEvaluation = useCallback(async () => {
+    if (weekBuckets.length === 0) return;
+    setIsEvaluatingBest(true);
+    try {
+      let evaluatedCount = 0;
+      for (const bucket of weekBuckets) {
+        await evaluateSingleWeek(bucket.weekKey);
+        evaluatedCount += 1;
+      }
+      setSelectedEvalWeekKey(weekBuckets[0].weekKey);
       showBanner(
         'success',
         uiLang === 'id'
-          ? 'Evaluasi AI selesai. Pemenang HazOb Terbaik berhasil dipilih.'
-          : 'AI evaluation complete. Best HazOb winners selected.'
+          ? `Evaluasi HazOb Terbaik mingguan selesai untuk ${evaluatedCount} minggu.`
+          : `Weekly Best HazOb evaluation complete for ${evaluatedCount} week(s).`
       );
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Evaluation failed.';
+      const msg = err instanceof Error ? err.message : 'Weekly evaluation failed.';
       showBanner('error', msg);
     } finally {
       setIsEvaluatingBest(false);
     }
-  }, [records, uiLang, showBanner]);
+  }, [weekBuckets, evaluateSingleWeek, showBanner, uiLang]);
 
   const handleUpdateStatus = (id: string, status: FindingStatus) => {
     setRecords((prev) => prev.map((r) => (r.id === id ? { ...r, status } : r)));
@@ -645,19 +770,65 @@ export default function App() {
 
   const handleLoadSample = () => {
     setRecords(SAMPLE_RIG20_RECORDS);
-    setBestEval(null);
+    setWeeklyBestEvals({});
     showBanner(
       'success',
       uiLang === 'id'
-        ? '12 data contoh SCD Rig 20 HazObs berhasil dimuat.'
-        : '12 sample SCD Rig 20 HazObs records loaded.'
+        ? `${SAMPLE_RIG20_RECORDS.length} data contoh SCD Rig 20 HazObs (2 minggu) berhasil dimuat.`
+        : `${SAMPLE_RIG20_RECORDS.length} sample SCD Rig 20 HazObs records (2 weeks) loaded.`
     );
   };
 
   const handleClearAll = () => {
     setRecords([]);
-    setBestEval(null);
+    setWeeklyBestEvals({});
     setSelectedRecordId(null);
+  };
+
+  const handleSaveCompanyTargets = (nextTargets: CompanyTargets) => {
+    setCompanyTargets(nextTargets);
+    showBanner(
+      'success',
+      uiLang === 'id'
+        ? 'Target HazOb per perusahaan berhasil diperbarui.'
+        : 'Company HazOb targets updated.'
+    );
+  };
+
+  const handleExportDashboardExcel = async () => {
+    if (isExportingExcel) return;
+    setIsExportingExcel(true);
+    try {
+      await exportDashboardToExcel({
+        records: dashboardRecords,
+        allRecords: records,
+        periodLabel: activePeriodLabel,
+        periodDays: activePeriodInfo.periodDays,
+        companyTargets,
+        weeklyBestEvals,
+        contentLang,
+        uiLang,
+      });
+      showBanner(
+        'success',
+        uiLang === 'id'
+          ? 'Dashboard Excel lengkap dengan diagram & target harian/mingguan berhasil diunduh.'
+          : 'Excel dashboard with embedded diagrams & daily/weekly targets downloaded.'
+      );
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Failed to export Excel dashboard.';
+      showBanner('error', msg);
+    } finally {
+      setIsExportingExcel(false);
+    }
+  };
+
+  const handleExportPdf = () => {
+    const activeBest =
+      weeklyBestEvals[selectedEvalWeekKey] ||
+      Object.values(weeklyBestEvals)[0] ||
+      null;
+    exportHazobToPdf(dashboardRecords, activeBest, contentLang, uiLang, activePeriodLabel);
   };
 
   const handleInspectFromBest = (id: string) => {
@@ -665,7 +836,11 @@ export default function App() {
     setActiveTab('recap');
   };
 
-  const navItems: Array<{ id: ActiveTab; label: string; icon: React.ComponentType<{ className?: string }> }> = [
+  const navItems: Array<{
+    id: ActiveTab;
+    label: string;
+    icon: React.ComponentType<{ className?: string }>;
+  }> = [
     { id: 'overview', label: copy.navOverview, icon: BarChart3 },
     { id: 'import', label: copy.navImport, icon: Inbox },
     { id: 'recap', label: copy.navRecap, icon: Table2 },
@@ -704,7 +879,6 @@ export default function App() {
         }`}
       >
         <div>
-          {/* Brand Wordmark (single crisp lockup) */}
           <div className="h-16 px-5 flex items-center justify-between border-b border-slate-200">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="w-8 h-8 rounded-md bg-[#C2410C] text-white flex items-center justify-center font-bold text-xs tracking-tight shrink-0">
@@ -723,7 +897,6 @@ export default function App() {
             </button>
           </div>
 
-          {/* Primary Navigation */}
           <nav className="p-3 space-y-1">
             {navItems.map((item) => {
               const Icon = item.icon;
@@ -751,13 +924,18 @@ export default function App() {
                       {records.length}
                     </span>
                   )}
+                  {item.id === 'overview' && missedTargetsCount > 0 && (
+                    <span className="font-mono tabular-nums text-[11px] font-bold text-red-700">
+                      {missedTargetsCount}!
+                    </span>
+                  )}
                 </button>
               );
             })}
           </nav>
         </div>
 
-        {/* Bottom Language & Quick Reference Controls */}
+        {/* Bottom Language Controls */}
         <div className="p-4 border-t border-slate-200 space-y-4">
           <div className="space-y-1.5">
             <span className="text-[11px] font-medium text-slate-500 block">{copy.uiLangLabel}</span>
@@ -787,8 +965,8 @@ export default function App() {
             Silver City Drilling · Rig 20
             <span className="block text-slate-400 mt-0.5">
               {uiLang === 'id'
-                ? 'Seret email .msg / .eml Outlook ke jendela ini'
-                : 'Drag Outlook .msg / .eml files into this window'}
+                ? 'Seret file .msg / .eml atau Ctrl+V email Outlook'
+                : 'Drop .msg / .eml files or Ctrl+V Outlook email'}
             </span>
           </div>
         </div>
@@ -821,17 +999,21 @@ export default function App() {
           <div className="flex items-center gap-2.5 shrink-0">
             <button
               type="button"
-              disabled={records.length === 0}
-              onClick={() => exportHazobToExcel(records, bestEval, contentLang, uiLang)}
+              disabled={records.length === 0 || isExportingExcel}
+              onClick={handleExportDashboardExcel}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-40 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
-              <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
-              <span>{copy.exportExcel}</span>
+              {isExportingExcel ? (
+                <Loader2 className="w-3.5 h-3.5 text-emerald-700 animate-spin" />
+              ) : (
+                <FileSpreadsheet className="w-3.5 h-3.5 text-emerald-700" />
+              )}
+              <span>{isExportingExcel ? copy.exportingExcel : copy.exportExcel}</span>
             </button>
             <button
               type="button"
               disabled={records.length === 0}
-              onClick={() => exportHazobToPdf(records, bestEval, contentLang, uiLang)}
+              onClick={handleExportPdf}
               className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-40 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
             >
               <FileDown className="w-3.5 h-3.5" />
@@ -840,7 +1022,7 @@ export default function App() {
           </div>
         </header>
 
-        {/* Live Import Progress Banner (visible across all tabs) */}
+        {/* Live Import Progress Banner */}
         {isImporting && (
           <div className="px-4 lg:px-8 pt-4">
             <div className="px-4 py-3 rounded-lg border bg-orange-50 border-orange-200 text-orange-950 text-xs font-medium flex items-center gap-2.5">
@@ -887,14 +1069,22 @@ export default function App() {
         <main className="flex-1 p-4 lg:p-8 max-w-[1440px] w-full mx-auto">
           {activeTab === 'overview' && (
             <AnalyticsDashboard
-              records={records}
-              bestEval={bestEval}
+              records={dashboardRecords}
+              allRecords={records}
+              dateFilter={dateFilter}
+              onDateFilterChange={setDateFilter}
+              companyTargets={companyTargets}
+              onSaveCompanyTargets={handleSaveCompanyTargets}
+              weeklyBestEvals={weeklyBestEvals}
+              weekBuckets={weekBuckets}
               uiLang={uiLang}
               contentLang={contentLang}
               onNavigate={setActiveTab}
               onLoadSample={handleLoadSample}
-              onRunBestEval={handleRunBestEvaluation}
+              onRunWeeklyBestEval={handleRunBestEvaluation}
+              onDownloadDashboardExcel={handleExportDashboardExcel}
               isEvaluatingBest={isEvaluatingBest}
+              isExportingExcel={isExportingExcel}
             />
           )}
 
@@ -932,9 +1122,13 @@ export default function App() {
           {activeTab === 'best' && (
             <BestHazobView
               records={records}
-              evaluation={bestEval}
+              weekBuckets={weekBuckets}
+              selectedWeekKey={selectedEvalWeekKey}
+              onSelectWeekKey={setSelectedEvalWeekKey}
+              weeklyEvaluations={weeklyBestEvals}
               isEvaluating={isEvaluatingBest}
               onRunEvaluation={handleRunBestEvaluation}
+              onRunAllWeeksEvaluation={handleRunAllWeeksEvaluation}
               onInspectRecord={handleInspectFromBest}
               uiLang={uiLang}
               contentLang={contentLang}

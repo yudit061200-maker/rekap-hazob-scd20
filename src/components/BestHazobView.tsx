@@ -1,19 +1,24 @@
 import React from 'react';
-import { Award, CheckCircle2, Loader2, Sparkles, Trophy } from 'lucide-react';
+import { Award, Calendar, CheckCircle2, Layers, Loader2, Sparkles, Trophy } from 'lucide-react';
 import type {
-  BestHazobEvaluation,
   ContentLanguage,
   HazobRecord,
   UiLanguage,
+  WeeklyBestEvaluations,
 } from '../types/hazob';
 import { t } from '../utils/i18n';
 import { getDisplayFields } from '../utils/exportReports';
+import type { WeekBucket } from '../utils/dateUtils';
 
 interface BestHazobViewProps {
   records: HazobRecord[];
-  evaluation: BestHazobEvaluation | null;
+  weekBuckets: WeekBucket[];
+  selectedWeekKey: string;
+  onSelectWeekKey: (weekKey: string) => void;
+  weeklyEvaluations: WeeklyBestEvaluations;
   isEvaluating: boolean;
-  onRunEvaluation: () => void;
+  onRunEvaluation: (weekKey: string) => void;
+  onRunAllWeeksEvaluation: () => void;
   onInspectRecord: (id: string) => void;
   uiLang: UiLanguage;
   contentLang: ContentLanguage;
@@ -21,14 +26,27 @@ interface BestHazobViewProps {
 
 export const BestHazobView: React.FC<BestHazobViewProps> = ({
   records,
-  evaluation,
+  weekBuckets,
+  selectedWeekKey,
+  onSelectWeekKey,
+  weeklyEvaluations,
   isEvaluating,
   onRunEvaluation,
+  onRunAllWeeksEvaluation,
   onInspectRecord,
   uiLang,
   contentLang,
 }) => {
   const copy = t(uiLang);
+
+  const selectedBucket = weekBuckets.find((b) => b.weekKey === selectedWeekKey);
+  const activeCandidateCount =
+    selectedWeekKey === 'ALL' ? records.length : selectedBucket?.records.length || 0;
+  const evaluation = weeklyEvaluations[selectedWeekKey] || null;
+
+  const evaluatedWeeklyEntries = Object.entries(weeklyEvaluations)
+    .filter(([k]) => k !== 'ALL')
+    .sort((a, b) => b[0].localeCompare(a[0]));
 
   const getRankLabel = (rank: number) => {
     if (rank === 1) return copy.winnerBadge1;
@@ -39,32 +57,86 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
   return (
     <div className="space-y-6">
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+      <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
         <div>
           <h2 className="text-xl font-bold text-slate-900">{copy.bestTitle}</h2>
           <p className="text-sm text-slate-600 mt-1 max-w-2xl">{copy.bestSubtitle}</p>
         </div>
 
-        <button
-          type="button"
-          disabled={isEvaluating || records.length === 0}
-          onClick={onRunEvaluation}
-          className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0 self-start md:self-auto"
-        >
-          {isEvaluating ? (
-            <Loader2 className="w-4 h-4 animate-spin" />
-          ) : (
-            <Sparkles className="w-4 h-4" />
+        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          {weekBuckets.length > 1 && (
+            <button
+              type="button"
+              disabled={isEvaluating || records.length === 0}
+              onClick={onRunAllWeeksEvaluation}
+              className="inline-flex items-center gap-2 px-3.5 py-2.5 text-xs font-semibold text-slate-800 bg-white border border-slate-300 hover:bg-slate-50 disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              <Layers className="w-3.5 h-3.5 text-[#C2410C]" />
+              <span>{copy.evaluateAllWeeks}</span>
+            </button>
           )}
-          <span>
-            {isEvaluating
-              ? copy.evaluating
-              : evaluation
-                ? copy.reRunEvaluation
-                : copy.runEvaluation}
-          </span>
-        </button>
+
+          <button
+            type="button"
+            disabled={isEvaluating || activeCandidateCount === 0}
+            onClick={() => onRunEvaluation(selectedWeekKey)}
+            className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-50 rounded-lg transition-colors cursor-pointer whitespace-nowrap"
+          >
+            {isEvaluating ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4" />
+            )}
+            <span>
+              {isEvaluating
+                ? copy.evaluating
+                : evaluation
+                  ? copy.reRunEvaluation
+                  : copy.evaluateSelectedWeek}
+            </span>
+          </button>
+        </div>
       </div>
+
+      {/* Weekly Selector Bar */}
+      <section className="bg-white border border-slate-200 rounded-lg p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3">
+          <label
+            htmlFor="week-eval-select"
+            className="inline-flex items-center gap-1.5 text-xs font-semibold text-slate-800 whitespace-nowrap"
+          >
+            <Calendar className="w-4 h-4 text-[#C2410C]" />
+            <span>{copy.selectWeekLabel}:</span>
+          </label>
+
+          <select
+            id="week-eval-select"
+            value={selectedWeekKey}
+            onChange={(e) => onSelectWeekKey(e.target.value)}
+            className="px-3 py-1.5 text-xs font-medium bg-slate-50 border border-slate-300 rounded-md text-slate-900 focus:bg-white focus:border-[#C2410C] focus:outline-none cursor-pointer"
+          >
+            {weekBuckets.map((bucket) => {
+              const hasEval = Boolean(weeklyEvaluations[bucket.weekKey]);
+              const label = uiLang === 'id' ? bucket.labelId : bucket.labelEn;
+              return (
+                <option key={bucket.weekKey} value={bucket.weekKey}>
+                  {label} ({bucket.records.length} {copy.recordsUnit})
+                  {hasEval ? ' ✓' : ''}
+                </option>
+              );
+            })}
+            <option value="ALL">
+              {copy.allWeeksOption} ({records.length} {copy.recordsUnit})
+              {weeklyEvaluations.ALL ? ' ✓' : ''}
+            </option>
+          </select>
+        </div>
+
+        <span className="text-xs text-slate-500 font-mono tabular-nums">
+          {activeCandidateCount} {copy.recordsUnit}{' '}
+          {uiLang === 'id' ? 'siap dinilai' : 'eligible'}
+        </span>
+      </section>
 
       {/* Transparent Evaluation Rubric */}
       <div className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 md:grid-cols-3 gap-6">
@@ -107,8 +179,8 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
           <p className="text-sm font-semibold text-slate-900">{copy.evaluating}</p>
           <p className="text-xs text-slate-500">
             {uiLang === 'id'
-              ? `Menganalisis ${records.length} kartu observasi SCD Rig 20 berdasarkan rubrik HSE...`
-              : `Analyzing ${records.length} SCD Rig 20 observation cards against HSE criteria...`}
+              ? `Menganalisis ${activeCandidateCount} kartu observasi SCD Rig 20 berdasarkan rubrik HSE...`
+              : `Analyzing ${activeCandidateCount} SCD Rig 20 observation cards against HSE criteria...`}
           </p>
         </div>
       )}
@@ -123,12 +195,12 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
           <p className="text-xs text-slate-600 mb-6 leading-relaxed">{copy.bestEmptyDesc}</p>
           <button
             type="button"
-            disabled={records.length === 0}
-            onClick={onRunEvaluation}
+            disabled={activeCandidateCount === 0}
+            onClick={() => onRunEvaluation(selectedWeekKey)}
             className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-semibold text-white bg-[#C2410C] hover:bg-[#9A3412] disabled:opacity-50 rounded-lg cursor-pointer"
           >
             <Sparkles className="w-3.5 h-3.5" />
-            <span>{copy.runEvaluation}</span>
+            <span>{copy.evaluateSelectedWeek}</span>
           </button>
         </div>
       )}
@@ -139,7 +211,15 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
           {/* Executive Summary */}
           <section className="bg-white border border-slate-200 rounded-lg p-6">
             <div className="flex flex-wrap items-center justify-between gap-2 mb-2">
-              <h3 className="text-sm font-bold text-slate-900">{copy.executiveSummaryLabel}</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                {copy.executiveSummaryLabel}
+                {(evaluation.weekLabelId || evaluation.weekLabelEn) && (
+                  <span className="font-normal text-slate-500">
+                    {' · '}
+                    {uiLang === 'id' ? evaluation.weekLabelId : evaluation.weekLabelEn}
+                  </span>
+                )}
+              </h3>
               <span className="text-xs text-slate-500 font-mono tabular-nums">
                 {evaluation.totalEvaluated} {copy.evaluatedCountLabel} ·{' '}
                 {new Date(evaluation.evaluatedAt).toLocaleString(uiLang === 'id' ? 'id-ID' : 'en-GB')}
@@ -175,7 +255,9 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
                       {' · '}
                       {rec.company}
                       {' · '}
-                      <span className="font-mono tabular-nums">{rec.date} {rec.time}</span>
+                      <span className="font-mono tabular-nums">
+                        {rec.date} {rec.time}
+                      </span>
                     </p>
                   </div>
 
@@ -315,7 +397,8 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
 
                       <div className="text-xs text-slate-600 pt-2 border-t border-slate-100 space-y-1">
                         <p>
-                          <strong className="text-slate-800">{copy.colLocation}:</strong> {f.location}
+                          <strong className="text-slate-800">{copy.colLocation}:</strong>{' '}
+                          {f.location}
                         </p>
                         <p className="line-clamp-2">
                           <strong className="text-slate-800">{copy.colHazard}:</strong>{' '}
@@ -343,6 +426,68 @@ export const BestHazobView: React.FC<BestHazobViewProps> = ({
             </div>
           )}
         </div>
+      )}
+
+      {/* Weekly Best HazOb Archive */}
+      {evaluatedWeeklyEntries.length > 0 && (
+        <section className="bg-white border border-slate-200 rounded-lg overflow-hidden">
+          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+            <h3 className="text-sm font-bold text-slate-900">{copy.weeklyHistoryTitle}</h3>
+            <span className="text-xs font-mono tabular-nums text-slate-500">
+              {evaluatedWeeklyEntries.length} {uiLang === 'id' ? 'minggu' : 'weeks'}
+            </span>
+          </div>
+          <div className="divide-y divide-slate-100">
+            {evaluatedWeeklyEntries.map(([weekKey, ev]) => {
+              const w1 = ev.winners[0];
+              const rec = w1 ? records.find((r) => r.id === w1.recordId) : null;
+              const isSelected = weekKey === selectedWeekKey;
+              return (
+                <div
+                  key={weekKey}
+                  className={`px-6 py-3.5 flex flex-col md:flex-row md:items-center justify-between gap-3 text-xs ${
+                    isSelected ? 'bg-orange-50/50' : 'hover:bg-slate-50'
+                  }`}
+                >
+                  <div className="space-y-0.5 min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-bold text-slate-900">
+                        {(uiLang === 'id' ? ev.weekLabelId : ev.weekLabelEn) || weekKey}
+                      </span>
+                      {w1 && (
+                        <>
+                          <span className="text-slate-300" aria-hidden="true">·</span>
+                          <span className="font-mono tabular-nums font-bold text-[#C2410C]">
+                            {w1.totalScore}/100
+                          </span>
+                        </>
+                      )}
+                    </div>
+                    {w1 && rec && (
+                      <p className="text-slate-600 truncate">
+                        <strong className="text-slate-800">{rec.observerName}</strong> ({rec.company}) —{' '}
+                        {uiLang === 'id' ? w1.titleId : w1.titleEn}
+                      </p>
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onSelectWeekKey(weekKey)}
+                    className="text-xs font-semibold text-[#C2410C] hover:underline cursor-pointer whitespace-nowrap self-start md:self-center"
+                  >
+                    {isSelected
+                      ? uiLang === 'id'
+                        ? 'Sedang Ditampilkan'
+                        : 'Viewing'
+                      : uiLang === 'id'
+                        ? 'Lihat Detail Minggu'
+                        : 'View Week'}
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </section>
       )}
     </div>
   );

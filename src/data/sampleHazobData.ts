@@ -238,4 +238,84 @@ export const SAMPLE_RIG20_RECORDS: HazobRecord[] = [
     sourceFile: 'Outlook_HazOb_Rig20_012.eml',
     importedAt: '2026-11-24T14:25:00.000Z',
   },
+  {
+    id: 'rig20-013',
+    date: '21/11/2026',
+    time: '08:30',
+    observerName: 'Bambang Triyono',
+    jobTitle: 'Toolpusher',
+    observationType: 'Unsafe',
+    company: 'Silver City Drilling',
+    location: 'Substructure & BOP Control Panel',
+    hazardDescription:
+      'Selang hidrolik akumulator Koomey unit jalur annular preventer terlihat bergetar kuat dan klem pengikat bracket kendor saat tes fungsi BOP mingguan.',
+    actionsTaken:
+      'Menghentikan tes fungsi sementara, mengisolasi tekanan hidrolik, serta mengencangkan ulang seluruh klem bracket bersama mekanik rig.',
+    furtherActions:
+      'Lakukan inspeksi torsi seluruh klem jalur hidrolik BOP setiap jadwal weekly BOP drill.',
+    category: 'Pressure',
+    status: 'Closed',
+    sourceFile: 'Outlook_HazOb_Rig20_013.msg',
+    importedAt: '2026-11-21T01:40:00.000Z',
+  },
+  {
+    id: 'rig20-014',
+    date: '20/11/2026',
+    time: '13:45',
+    observerName: 'Rendra Wijaya',
+    jobTitle: 'Senior HSE Advisor',
+    observationType: 'Unsafe',
+    company: 'Balam Energy',
+    location: 'Derrick Crown Block Access',
+    hazardDescription:
+      'Self-retracting lifeline (SRL) di jalur tangga derrick belum melewati inspeksi visual bulanan dan carabiner pengait menunjukkan tanda korosi permukaan.',
+    actionsTaken:
+      'Menarik unit SRL dari layanan, memasang tag karantina merah, dan mengganti langsung dengan unit cadangan bersertifikat inspeksi terbaru.',
+    furtherActions:
+      'Perbarui register inspeksi fall arrest equipment di ruang HSE dan lakukan audit bulanan bersama Derrickman.',
+    category: 'Personal Intervention',
+    status: 'Closed',
+    sourceFile: 'Outlook_HazOb_Rig20_014.eml',
+    importedAt: '2026-11-20T06:50:00.000Z',
+  },
+  {
+    id: 'rig20-015',
+    date: '19/11/2026',
+    time: '10:15',
+    observerName: 'Deni Kurnia',
+    jobTitle: 'Forklift Operator',
+    observationType: 'Unsafe',
+    company: 'Duta Wakate',
+    location: 'Laydown Yard & Material Warehouse',
+    hazardDescription:
+      'Pallet chemical barite ditumpuk tiga tingkat melebihi batas ketinggian aman dan miring ke arah jalur pejalan kaki menuju gudang material.',
+    actionsTaken:
+      'Memasang barikade sementara dan menurunkan tumpukan pallet menjadi maksimal dua tingkat menggunakan forklift dengan panduan banksman.',
+    furtherActions:
+      'Pasang marka batas tinggi tumpukan (max 2 tier) pada dinding area laydown yard.',
+    category: 'Dropped Object',
+    status: 'Closed',
+    sourceFile: 'Outlook_HazOb_Rig20_015.msg',
+    importedAt: '2026-11-19T03:20:00.000Z',
+  },
+  {
+    id: 'rig20-016',
+    date: '18/11/2026',
+    time: '16:20',
+    observerName: 'Taufik Hidayat',
+    jobTitle: 'Cementing Operator',
+    observationType: 'Safe',
+    company: 'Baker Cementing',
+    location: 'Bulk Cement Silo Area',
+    hazardDescription:
+      'Kru cementing melakukan pre-job toolbox talk lengkap, memasang dust mask respirator, dan memeriksa katup pelepas tekanan silo sebelum transfer semen bulk.',
+    actionsTaken:
+      'Memberikan pujian langsung atas kepatuhan SOP dan mendokumentasikan praktik kerja aman untuk laporan mingguan.',
+    furtherActions:
+      'Pertahankan kepatuhan penggunaan respirator debu dan checklist tekanan silo.',
+    category: 'Safe Observation',
+    status: 'Closed',
+    sourceFile: 'Outlook_HazOb_Rig20_016.eml',
+    importedAt: '2026-11-18T09:30:00.000Z',
+  },
 ];
