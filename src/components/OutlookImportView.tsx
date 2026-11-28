@@ -18,6 +18,7 @@ interface OutlookImportViewProps {
   useAiExtraction: boolean;
   onToggleAiExtraction: (val: boolean) => void;
   onFilesSelected: (files: FileList | File[]) => void;
+  onDataTransferDrop: (dataTransfer: DataTransfer) => void;
   onPasteExtract: (rawText: string) => Promise<void>;
   importQueue: ImportQueueItem[];
   isImporting: boolean;
@@ -29,6 +30,7 @@ export const OutlookImportView: React.FC<OutlookImportViewProps> = ({
   useAiExtraction,
   onToggleAiExtraction,
   onFilesSelected,
+  onDataTransferDrop,
   onPasteExtract,
   importQueue,
   isImporting,
@@ -41,13 +43,11 @@ export const OutlookImportView: React.FC<OutlookImportViewProps> = ({
 
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
-    e.stopPropagation();
     setIsDraggingOver(true);
   };
 
   const handleDragLeave = (e: React.DragEvent) => {
     e.preventDefault();
-    e.stopPropagation();
     setIsDraggingOver(false);
   };
 
@@ -55,9 +55,7 @@ export const OutlookImportView: React.FC<OutlookImportViewProps> = ({
     e.preventDefault();
     e.stopPropagation();
     setIsDraggingOver(false);
-    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
-      onFilesSelected(e.dataTransfer.files);
-    }
+    onDataTransferDrop(e.dataTransfer);
   };
 
   const handlePasteSubmit = async (e: React.FormEvent) => {
@@ -211,6 +209,46 @@ export const OutlookImportView: React.FC<OutlookImportViewProps> = ({
           </form>
         </section>
       </div>
+
+      {/* Outlook Drag & Drop Workflow Guide */}
+      <section className="bg-white border border-slate-200 rounded-lg p-5 grid grid-cols-1 md:grid-cols-3 gap-5 text-xs">
+        <div>
+          <p className="font-bold text-slate-900 mb-1">
+            {uiLang === 'id'
+              ? '01. Outlook Desktop (Windows Classic)'
+              : '01. Classic Outlook Desktop (Windows)'}
+          </p>
+          <p className="text-slate-600 leading-relaxed">
+            {uiLang === 'id'
+              ? 'Browser memblokir seret virtual langsung dari daftar inbox Outlook Classic. Tarik 1 atau banyak email ke Desktop/Folder dulu (jadi file .msg), lalu drag & drop file .msg atau foldernya ke sini.'
+              : 'Browsers block direct OLE virtual drags from Classic Outlook inbox lists. Drag emails to your Desktop or a folder first (creating .msg files), then drag those .msg files or the folder here.'}
+          </p>
+        </div>
+        <div>
+          <p className="font-bold text-slate-900 mb-1">
+            {uiLang === 'id'
+              ? '02. New Outlook / Outlook Web / Mac'
+              : '02. New Outlook / Outlook Web / Mac'}
+          </p>
+          <p className="text-slate-600 leading-relaxed">
+            {uiLang === 'id'
+              ? 'Pilih Save / Download (.eml) atau seret file .eml / .msg / .html langsung ke kotak impor. Mendukung unggah banyak email sekaligus.'
+              : 'Save/download emails as .eml or drag .eml / .msg / .html files directly onto the dropzone. Batch multi-file drops are supported.'}
+          </p>
+        </div>
+        <div>
+          <p className="font-bold text-slate-900 mb-1">
+            {uiLang === 'id'
+              ? '03. Pintasan Cepat Ctrl+C → Ctrl+V'
+              : '03. Instant Ctrl+C → Ctrl+V Shortcut'}
+          </p>
+          <p className="text-slate-600 leading-relaxed">
+            {uiLang === 'id'
+              ? 'Buka email di Outlook, tekan Ctrl+A lalu Ctrl+C, kemudian tekan Ctrl+V langsung di halaman ini untuk ekstraksi otomatis tanpa menyimpan file.'
+              : 'Open an email in Outlook, press Ctrl+A then Ctrl+C, and press Ctrl+V anywhere on this page for instant extraction without saving a file.'}
+          </p>
+        </div>
+      </section>
 
       {/* Mapped Columns Reference matching SCD Rig 20 HazObs Microsoft Form */}
       <section className="bg-white border border-slate-200 rounded-lg p-5">

@@ -4,11 +4,80 @@ import path from 'path';
 import fs from 'fs';
 import { fileURLToPath } from 'url';
 import { GoogleGenAI, Type } from '@google/genai';
-import MsgReaderImport from '@kenjiuno/msgreader';
+import MsgReaderImport, { type FieldsData } from '@kenjiuno/msgreader';
+import { decompressRTF } from '@kenjiuno/decompressrtf';
 
-const MsgReader =
-  (MsgReaderImport as unknown as { default?: typeof MsgReaderImport }).default ||
-  MsgReaderImport;
+function resolveMsgReader(mod: unknown): typeof MsgReaderImport {
+  let cur: unknown = mod;
+  while (cur && typeof cur !== 'function' && typeof cur === 'object' && 'default' in cur) {
+    cur = (cur as { default: unknown }).default;
+  }
+  return cur as typeof MsgReaderImport;
+}
+
+const MsgReader = resolveMsgReader(MsgReaderImport);
+
+function rtfToReadableText(rtfBytes: Uint8Array): string {
+  try {
+    const decompressed = decompressRTF(Array.from(rtfBytes));
+    const rtfStr = Buffer.from(decompressed).toString('latin1');
+
+    // If Outlook encapsulated HTML inside RTF (\fromhtml1), extract htmltag segments + literal text
+    if (rtfStr.includes('\\fromhtml')) {
+      const cleaned = rtfStr
+        .replace(/\{\\\*\\htmltag\d+\s*([^}]*)\}/g, '$1')
+        .replace(/\\par\b/g, '\n')
+        .replace(/\\line\b/g, '\n')
+        .replace(/\\tab\b/g, '\t')
+        .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+        .replace(/\{\\[^{}]*\}/g, '')
+        .replace(/\\[a-zA-Z]+-?\d*\s?/g, '')
+        .replace(/[{}]/g, '');
+      return cleaned.trim();
+    }
+
+    // Standard plain RTF strip
+    return rtfStr
+      .replace(/\\par[d]?/g, '\n')
+      .replace(/\\tab/g, '\t')
+      .replace(/\\'([0-9a-fA-F]{2})/g, (_, hex) => String.fromCharCode(parseInt(hex, 16)))
+      .replace(/\{\\[^{}]*\}/g, '')
+      .replace(/\\[a-zA-Z]+-?\d*\s?/g, '')
+      .replace(/[{}]/g, '')
+      .trim();
+  } catch {
+    return '';
+  }
+}
+
+function extractMsgFields(data: FieldsData, fallbackFilename: string) {
+  let bodyHtml = data.bodyHtml || '';
+  if (!bodyHtml && data.html && data.html.length > 0) {
+    bodyHtml = Buffer.from(data.html).toString('utf8');
+  }
+  let body = data.body || '';
+  if (!body.trim() && !bodyHtml.trim() && data.compressedRtf && data.compressedRtf.length > 0) {
+    const rtfText = rtfToReadableText(data.compressedRtf);
+    if (/<html|<body|<table|<div|<p/i.test(rtfText)) {
+      bodyHtml = rtfText;
+    } else {
+      body = rtfText;
+    }
+  }
+
+  return {
+    filename: fallbackFilename,
+    subject: data.subject || fallbackFilename,
+    sender: data.senderName || data.senderSmtpAddress || data.senderEmail || '',
+    receivedAt:
+      data.creationTime ||
+      data.messageDeliveryTime ||
+      data.clientSubmitTime ||
+      new Date().toISOString(),
+    body,
+    bodyHtml,
+  };
+}
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -110,7 +179,7 @@ function formatApiError(err: unknown): { status: number; error: string } {
 }
 
 const app = express();
-app.use(express.json({ limit: '15mb' }));
+app.use(express.json({ limit: '50mb' }));
 
 // Health check
 app.get('/api/health', (_req, res) => {
@@ -135,13 +204,31 @@ app.post('/api/hazob/parse-msg', (req, res) => {
     const reader = new MsgReader(arrayBuffer);
     const data = reader.getFileData();
 
+    if (data.error) {
+      res.status(422).json({ error: `Invalid Outlook .msg file: ${data.error}` });
+      return;
+    }
+
+    const primary = extractMsgFields(data, filename);
+
+    // Also extract any embedded/attached .msg emails (e.g. forwarded batch of HazOb emails)
+    const embeddedMessages: Array<ReturnType<typeof extractMsgFields>> = [];
+    if (Array.isArray(data.attachments)) {
+      for (const att of data.attachments) {
+        if (att.innerMsgContent && att.innerMsgContentFields) {
+          embeddedMessages.push(
+            extractMsgFields(
+              att.innerMsgContentFields,
+              att.fileName || att.name || `${filename} (embedded)`
+            )
+          );
+        }
+      }
+    }
+
     res.json({
-      filename,
-      subject: data.subject || filename,
-      sender: data.senderName || data.senderEmail || '',
-      receivedAt: data.creationTime || data.messageDeliveryTime || new Date().toISOString(),
-      body: data.body || '',
-      bodyHtml: data.bodyHtml || '',
+      ...primary,
+      embeddedMessages,
     });
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Failed to parse Outlook .msg file.';

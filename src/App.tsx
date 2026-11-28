@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertCircle,
   BarChart3,
@@ -6,6 +6,7 @@ import {
   FileDown,
   FileSpreadsheet,
   Inbox,
+  Loader2,
   Mail,
   Menu,
   Sparkles,
@@ -23,6 +24,7 @@ import type {
 import { SAMPLE_RIG20_RECORDS } from './data/sampleHazobData';
 import { t } from './utils/i18n';
 import {
+  extractDroppedData,
   inferStatus,
   normalizeCategory,
   normalizeCompany,
@@ -93,6 +95,8 @@ export default function App() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [globalDragActive, setGlobalDragActive] = useState(false);
   const [banner, setBanner] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+  const dragCounterRef = useRef(0);
+  const internalDragRef = useRef(false);
 
   const copy = t(uiLang);
 
@@ -276,6 +280,13 @@ export default function App() {
             ? `${totalAdded} kartu HazOb berhasil diimpor ke dashboard analitik.`
             : `${totalAdded} HazOb card(s) imported into the analytics dashboard.`
         );
+      } else if (emailsForAi.length > 0 || parsedList.length > 0) {
+        showBanner(
+          'error',
+          uiLang === 'id'
+            ? 'Tidak ada data HazOb yang dapat diekstrak dari file tersebut. Pastikan isi email berisi detail laporan HazOb.'
+            : 'No HazOb records could be extracted from the dropped content. Please ensure the email contains HazOb details.'
+        );
       }
     },
     [useAiExtraction, showBanner, uiLang]
@@ -331,13 +342,14 @@ export default function App() {
   );
 
   const handlePasteExtract = useCallback(
-    async (rawText: string) => {
+    async (rawText: string, customFilename?: string) => {
       setIsImporting(true);
+      const fname = customFilename || `Outlook_Pasted_${new Date().toTimeString().slice(0, 5)}.txt`;
       const qId = `q-${Date.now()}-paste`;
       setImportQueue((prev) => [
         {
           id: qId,
-          filename: `Outlook_Pasted_${new Date().toTimeString().slice(0, 5)}.txt`,
+          filename: fname,
           fileType: 'paste',
           status: 'parsing',
           recordsAdded: 0,
@@ -346,9 +358,9 @@ export default function App() {
       ]);
 
       const parsed: ParsedRawEmail = {
-        filename: `Outlook_Pasted_${new Date().toTimeString().slice(0, 5)}.txt`,
+        filename: fname,
         fileType: 'paste',
-        subject: 'Pasted Outlook Email',
+        subject: 'Outlook Email',
         sender: 'Outlook',
         receivedAt: new Date().toISOString(),
         text: rawText,
@@ -360,52 +372,134 @@ export default function App() {
     [processParsedEmails]
   );
 
-  // Global window drag & drop listener so user can drop Outlook emails from any screen
-  useEffect(() => {
-    let dragCounter = 0;
+  // Unified DataTransfer handler (always clears global drag overlay!)
+  const handleDropDataTransfer = useCallback(
+    async (dataTransfer: DataTransfer | null) => {
+      dragCounterRef.current = 0;
+      internalDragRef.current = false;
+      setGlobalDragActive(false);
+      const dropped = await extractDroppedData(dataTransfer);
 
+      if (dropped.kind === 'files') {
+        await handleFilesSelected(dropped.files);
+        return;
+      }
+
+      if (dropped.kind === 'text') {
+        await handlePasteExtract(dropped.text, dropped.filename);
+        return;
+      }
+
+      if (dropped.kind === 'outlook-ole-blocked') {
+        setActiveTab('import');
+        showBanner(
+          'error',
+          uiLang === 'id'
+            ? 'Outlook Classic (Windows) tidak mengirim file .msg langsung ke browser saat diseret dari daftar inbox. Tarik email ke Desktop/Folder terlebih dahulu lalu drag & drop file .msg-nya ke sini, atau buka email di Outlook → Ctrl+A → Ctrl+C lalu tekan Ctrl+V di sini.'
+            : 'Classic Outlook on Windows does not pass virtual .msg files directly to browsers from the inbox list. Drag the email to your Desktop/Folder first, then drop the .msg file here — or copy the email text (Ctrl+A, Ctrl+C) and press Ctrl+V here.'
+        );
+      }
+    },
+    [handleFilesSelected, handlePasteExtract, showBanner, uiLang]
+  );
+
+  // Global window drag & drop + Ctrl+V paste listener
+  useEffect(() => {
+    const isExternalDrop = (e: DragEvent) => {
+      if (internalDragRef.current) return false;
+      const types = Array.from(e.dataTransfer?.types || []);
+      return (
+        types.includes('Files') ||
+        types.includes('text/html') ||
+        types.includes('text/plain') ||
+        types.includes('application/x-moz-file')
+      );
+    };
+
+    const onDragStart = () => {
+      internalDragRef.current = true;
+    };
     const onDragEnter = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
+      if (isExternalDrop(e)) {
         e.preventDefault();
-        dragCounter += 1;
+        dragCounterRef.current += 1;
         setGlobalDragActive(true);
       }
     };
     const onDragOver = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
+      if (isExternalDrop(e)) {
         e.preventDefault();
+        if (e.dataTransfer) {
+          e.dataTransfer.dropEffect = 'copy';
+        }
       }
     };
     const onDragLeave = (e: DragEvent) => {
-      if (e.dataTransfer?.types?.includes('Files')) {
+      if (isExternalDrop(e)) {
         e.preventDefault();
-        dragCounter -= 1;
-        if (dragCounter <= 0) {
-          dragCounter = 0;
+        dragCounterRef.current -= 1;
+        if (dragCounterRef.current <= 0) {
+          dragCounterRef.current = 0;
           setGlobalDragActive(false);
         }
       }
     };
     const onDrop = (e: DragEvent) => {
-      if (e.dataTransfer?.files && e.dataTransfer.files.length > 0) {
+      dragCounterRef.current = 0;
+      const wasInternal = internalDragRef.current;
+      internalDragRef.current = false;
+      setGlobalDragActive(false);
+      if (!wasInternal && isExternalDrop(e)) {
         e.preventDefault();
-        dragCounter = 0;
-        setGlobalDragActive(false);
-        handleFilesSelected(e.dataTransfer.files);
+        void handleDropDataTransfer(e.dataTransfer);
+      }
+    };
+    const onDragEnd = () => {
+      dragCounterRef.current = 0;
+      internalDragRef.current = false;
+      setGlobalDragActive(false);
+    };
+
+    const onWindowPaste = (e: ClipboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const files = Array.from(e.clipboardData?.files || []);
+      if (files.length > 0) {
+        e.preventDefault();
+        void handleFilesSelected(files);
+        return;
+      }
+      const text = e.clipboardData?.getData('text/plain')?.trim() || '';
+      if (text.length > 35) {
+        e.preventDefault();
+        void handlePasteExtract(text);
       }
     };
 
+    window.addEventListener('dragstart', onDragStart);
     window.addEventListener('dragenter', onDragEnter);
     window.addEventListener('dragover', onDragOver);
     window.addEventListener('dragleave', onDragLeave);
     window.addEventListener('drop', onDrop);
+    window.addEventListener('dragend', onDragEnd);
+    window.addEventListener('paste', onWindowPaste);
     return () => {
+      window.removeEventListener('dragstart', onDragStart);
       window.removeEventListener('dragenter', onDragEnter);
       window.removeEventListener('dragover', onDragOver);
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
+      window.removeEventListener('dragend', onDragEnd);
+      window.removeEventListener('paste', onWindowPaste);
     };
-  }, [handleFilesSelected]);
+  }, [handleDropDataTransfer, handleFilesSelected, handlePasteExtract]);
 
   // AI Translation handler
   const handleTranslateRecords = useCallback(
@@ -746,6 +840,20 @@ export default function App() {
           </div>
         </header>
 
+        {/* Live Import Progress Banner (visible across all tabs) */}
+        {isImporting && (
+          <div className="px-4 lg:px-8 pt-4">
+            <div className="px-4 py-3 rounded-lg border bg-orange-50 border-orange-200 text-orange-950 text-xs font-medium flex items-center gap-2.5">
+              <Loader2 className="w-4 h-4 text-[#C2410C] animate-spin shrink-0" />
+              <span>
+                {uiLang === 'id'
+                  ? 'Sedang membaca dan mengekstrak data HazOb dari email Outlook...'
+                  : 'Reading and extracting HazOb cards from Outlook email...'}
+              </span>
+            </div>
+          </div>
+        )}
+
         {/* Status Feedback Banner */}
         {banner && (
           <div className="px-4 lg:px-8 pt-4">
@@ -796,6 +904,7 @@ export default function App() {
               useAiExtraction={useAiExtraction}
               onToggleAiExtraction={setUseAiExtraction}
               onFilesSelected={handleFilesSelected}
+              onDataTransferDrop={handleDropDataTransfer}
               onPasteExtract={handlePasteExtract}
               importQueue={importQueue}
               isImporting={isImporting}

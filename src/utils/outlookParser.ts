@@ -60,7 +60,7 @@ function decodeBase64Utf8(b64: string): string {
   }
 }
 
-function stripHtmlToText(html: string): string {
+export function stripHtmlToText(html: string): string {
   const doc = new DOMParser().parseFromString(html, 'text/html');
   // Preserve line breaks for block elements and table rows
   doc.querySelectorAll('br').forEach((el) => el.replaceWith('\n'));
@@ -74,6 +74,133 @@ function stripHtmlToText(html: string): string {
     .replace(/[ \t]+/g, ' ')
     .replace(/\n\s*\n+/g, '\n')
     .trim();
+}
+
+export type DroppedDataResult =
+  | { kind: 'files'; files: File[] }
+  | { kind: 'text'; text: string; filename: string }
+  | { kind: 'outlook-ole-blocked'; preview: string }
+  | { kind: 'empty' };
+
+async function readFileSystemEntry(entry: FileSystemEntry): Promise<File[]> {
+  if (entry.isFile) {
+    return new Promise((resolve) => {
+      (entry as FileSystemFileEntry).file(
+        (file) => resolve([file]),
+        () => resolve([])
+      );
+    });
+  }
+  if (entry.isDirectory) {
+    const reader = (entry as FileSystemDirectoryEntry).createReader();
+    const collected: File[] = [];
+    const readAllEntries = async (): Promise<FileSystemEntry[]> => {
+      const all: FileSystemEntry[] = [];
+      let batch: FileSystemEntry[] = [];
+      do {
+        batch = await new Promise<FileSystemEntry[]>((resolve) =>
+          reader.readEntries(
+            (entries) => resolve(entries),
+            () => resolve([])
+          )
+        );
+        all.push(...batch);
+      } while (batch.length > 0);
+      return all;
+    };
+    const entries = await readAllEntries();
+    for (const child of entries) {
+      const nested = await readFileSystemEntry(child);
+      collected.push(...nested);
+    }
+    return collected;
+  }
+  return [];
+}
+
+/**
+ * Inspects a browser DataTransfer from any Outlook drag-and-drop source:
+ * 1. Real files (.msg, .eml, .html, .txt, .xlsx, .csv) or dropped folders
+ * 2. Direct dragged HTML / plain text from Outlook Web or New Outlook
+ * 3. Detects Classic Outlook Desktop Windows OLE virtual drag (which Chrome/Edge blocks as empty files or 1-line tab-separated header)
+ */
+export async function extractDroppedData(
+  dataTransfer: DataTransfer | null
+): Promise<DroppedDataResult> {
+  if (!dataTransfer) return { kind: 'empty' };
+
+  // Capture text/html synchronously BEFORE any await (DataTransfer clears after event turn!)
+  const htmlData = dataTransfer.getData('text/html') || '';
+  const plainData = dataTransfer.getData('text/plain') || '';
+  const directFiles = Array.from(dataTransfer.files || []);
+  const items = Array.from(dataTransfer.items || []);
+
+  // Collect webkit entries synchronously before awaiting
+  const entries: FileSystemEntry[] = [];
+  const itemFiles: File[] = [];
+  for (const item of items) {
+    if (item.kind === 'file') {
+      const webkitEntry =
+        typeof (item as DataTransferItem & { webkitGetAsEntry?: () => FileSystemEntry | null })
+          .webkitGetAsEntry === 'function'
+          ? (
+              item as DataTransferItem & { webkitGetAsEntry: () => FileSystemEntry | null }
+            ).webkitGetAsEntry()
+          : null;
+      if (webkitEntry && webkitEntry.isDirectory) {
+        entries.push(webkitEntry);
+      } else {
+        const f = item.getAsFile();
+        if (f) itemFiles.push(f);
+      }
+    }
+  }
+
+  // Expand any dropped folders
+  const folderFiles: File[] = [];
+  for (const entry of entries) {
+    const nested = await readFileSystemEntry(entry);
+    folderFiles.push(...nested);
+  }
+
+  const allFiles =
+    folderFiles.length > 0
+      ? [...itemFiles, ...folderFiles]
+      : directFiles.length > 0
+        ? directFiles
+        : itemFiles;
+
+  if (allFiles.length > 0) {
+    return { kind: 'files', files: allFiles };
+  }
+
+  // No File objects — check if Outlook provided email HTML or body text
+  const cleanedHtml = htmlData ? stripHtmlToText(htmlData) : '';
+  const candidateText = (cleanedHtml.length > plainData.length ? cleanedHtml : plainData).trim();
+
+  if (candidateText.length > 0) {
+    // Classic Outlook on Windows drags a tab-separated summary line (e.g. "From\tSubject\tDate\tSize")
+    // without the email body when dragged directly from the Outlook inbox list.
+    const lines = candidateText.split('\n').filter((l) => l.trim().length > 0);
+    const looksLikeOutlookListRow =
+      lines.length <= 2 &&
+      (plainData.includes('\t') ||
+        (candidateText.length < 140 &&
+          !/lokasi|location|bahaya|hazard|tindakan|action|perusahaan|company/i.test(candidateText)));
+
+    if (looksLikeOutlookListRow) {
+      return { kind: 'outlook-ole-blocked', preview: candidateText };
+    }
+
+    return {
+      kind: 'text',
+      text: candidateText,
+      filename: `Outlook_Dropped_${new Date().toTimeString().slice(0, 5)}.txt`,
+    };
+  }
+
+  // Empty drop from Classic Outlook Desktop COM/OLE virtual file
+  return { kind: 'outlook-ole-blocked', preview: '' };
 }
 
 function parseEmlString(raw: string, filename: string): ParsedRawEmail {
@@ -385,14 +512,58 @@ export async function parseDroppedFile(file: File): Promise<ParsedRawEmail> {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ filename: file.name, base64 }),
     });
-    const data = await resp.json();
+    const rawResp = await resp.text();
+    let data: {
+      error?: string;
+      subject?: string;
+      sender?: string;
+      receivedAt?: string;
+      body?: string;
+      bodyHtml?: string;
+      embeddedMessages?: Array<{
+        filename?: string;
+        subject?: string;
+        sender?: string;
+        receivedAt?: string;
+        body?: string;
+        bodyHtml?: string;
+      }>;
+    } = {};
+    try {
+      data = JSON.parse(rawResp);
+    } catch {
+      throw new Error(`Server returned unexpected response (HTTP ${resp.status}).`);
+    }
     if (!resp.ok) {
-      throw new Error(data.error || 'Failed to parse Outlook .msg file.');
+      throw new Error(data.error || `Failed to parse Outlook .msg file (HTTP ${resp.status}).`);
     }
 
-    const htmlBody = data.bodyHtml ? stripHtmlToText(data.bodyHtml) : '';
-    const plainBody = data.body || '';
-    const text = (plainBody.trim().length > 20 ? plainBody : htmlBody || plainBody).trim();
+    const extractCleanText = (body?: string, bodyHtml?: string): string => {
+      const htmlText = bodyHtml ? stripHtmlToText(bodyHtml) : '';
+      const plainText = (body || '').trim();
+      if (htmlText.length > plainText.length + 25) return htmlText;
+      return plainText || htmlText;
+    };
+
+    const parts: string[] = [];
+    const primaryText = extractCleanText(data.body, data.bodyHtml);
+    if (primaryText) parts.push(primaryText);
+
+    if (Array.isArray(data.embeddedMessages) && data.embeddedMessages.length > 0) {
+      data.embeddedMessages.forEach((emb, idx) => {
+        const embText = extractCleanText(emb.body, emb.bodyHtml);
+        if (embText) {
+          parts.push(
+            `--- EMBEDDED OUTLOOK EMAIL ${idx + 1} (${emb.subject || emb.filename || ''}) ---\n${embText}`
+          );
+        }
+      });
+    }
+
+    const text = parts.join('\n\n').trim();
+    if (!text) {
+      throw new Error('Outlook .msg file did not contain readable text content.');
+    }
 
     return {
       filename: file.name,
